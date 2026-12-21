@@ -1,4 +1,6 @@
-import { normalizeHex, rgbToHex, contrastText } from './color.js';
+import { normalizeHex, rgbToHex, contrastText, hexToLab } from './color.js';
+import { estimatePaper } from './detect.js';
+import { openScan } from './scan.js';
 import { createMatcher, averageColor } from './matcher.js';
 import { MEDIA, PAPERS, onPaper, whiteBalance } from './paper.js';
 import { loadState, saveState, sanitizeState, uid, compareNumbers, nextNumber } from './store.js';
@@ -10,6 +12,7 @@ const sheet = $('#sheet');
 const picker = $('#picker');
 const ask = $('#ask');
 const viewer = $('#viewer');
+const scanDlg = $('#scan');
 const photoInput = $('#photo-input');
 const pagesInput = $('#pages-input');
 const importInput = $('#import-input');
@@ -28,7 +31,7 @@ const storageOk = (() => {
 const hadStored = storageOk && localStorage.getItem('colormatch:v1') !== null;
 let state = loadState(storageOk ? localStorage : null);
 let imagesPersistent = true;
-const ui = { tab: 'book', hideDone: false };
+const ui = { tab: 'book', hideDone: false, bookView: 'legend', markerSort: 'hue' };
 
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -56,20 +59,23 @@ function commit() {
 }
 
 let toastTimer;
-function toast(msg) {
+// Short message; optionally with an action button (e.g. «Скасувати»).
+function toast(msg, action) {
   const el = $('#toast');
-  el.textContent = msg;
+  el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ''}`;
+  if (action) $('button', el).onclick = () => { hide(); action.run(); };
   el.hidden = false;
   // A popover sits in the top layer, so the toast shows above open dialogs.
   if (el.showPopover) {
     try { el.hidePopover(); } catch { /* not shown */ }
     el.showPopover();
   }
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
+  function hide() {
     el.hidden = true;
     try { el.hidePopover?.(); } catch { /* not shown */ }
-  }, 2600);
+  }
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hide, action ? 5000 : 2600);
 }
 
 const activeBook = () => state.books.find((b) => b.id === state.activeBookId) || null;
@@ -131,29 +137,57 @@ function recipeSwatch(c, cls = '') {
   return `<span class="swatch ${cls}" style="background:${c.hex}"></span>`;
 }
 
+const GOOD = new Set(['perfect', 'great']);
+function coverage(book, m) {
+  const out = { good: 0, ok: 0, miss: [] };
+  for (const item of book.items) {
+    const { chosen } = m.resolve(item);
+    if (!chosen) continue;
+    if (GOOD.has(chosen.quality.level)) out.good++;
+    else if (chosen.quality.level === 'ok') out.ok++;
+    else out.miss.push({ item, chosen });
+  }
+  return out;
+}
+
+function onboarding() {
+  const s = state.settings;
+  const nMarkers = state.markers.length;
+  const step = (done, n, title, text, actions) => `
+    <li class="step ${done ? 'done' : ''}">
+      <span class="step-n">${done ? '✓' : n}</span>
+      <div class="step-body"><strong>${title}</strong><span class="muted small">${text}</span>
+        <div class="step-actions">${actions}</div></div>
+    </li>`;
+  return `
+    <section class="hero">
+      <h1>Розмальовка без вгадувань</h1>
+      <p>Сфотографуй легенду — я сам знайду кольори, підберу маркери з твого набору й покажу, як вони ляжуть на папір.</p>
+    </section>
+    <ol class="steps">
+      ${step(true, 1, 'Матеріал і папір', `${esc(MEDIA[s.medium].label)} · папір ${esc((Object.values(PAPERS).find((p) => p.hex === s.paper)?.label || 'свій').toLowerCase())}`,
+        '<button class="btn secondary small" data-action="settings">Змінити</button>')}
+      ${step(nMarkers > 0, 2, 'Мій набір', nMarkers ? `${nMarkers} шт. у наборі` : 'Сфотографуй викраски маркерів — я сам знайду кольори',
+        `<button class="btn ${nMarkers ? 'secondary' : ''} small" data-action="scan-markers">📷 Скан викрасок</button><button class="btn secondary small" data-action="new-marker">＋ Вручну</button>`)}
+      ${step(false, 3, 'Перша розмальовка', 'Назва, фото сторінки — і розпізнаю легенду',
+        `<button class="btn ${nMarkers ? '' : 'secondary'} small" data-action="new-book">＋ Створити</button>`)}
+    </ol>`;
+}
+
 function renderBook() {
   const book = activeBook();
-  if (!book) {
-    return `
-      <div class="empty">
-        <div class="big">🖍️</div>
-        <h1>Перша розмальовка</h1>
-        <p>Додай книжку чи сторінку, фото сторінок і легенду «номер → колір» — я підкажу, яким маркером малювати кожен номер і як він ляже на папір.</p>
-        <button class="btn" data-action="new-book">＋ Створити розмальовку</button>
-      </div>`;
-  }
+  if (!book) return onboarding();
 
   const items = [...book.items].sort((a, b) => compareNumbers(a.number, b.number));
   const done = items.filter((i) => i.done).length;
   const pct = items.length ? Math.round((done / items.length) * 100) : 0;
-  const visible = ui.hideDone ? items.filter((i) => !i.done) : items;
   const options = state.books
     .map((b) => `<option value="${esc(b.id)}" ${b.id === book.id ? 'selected' : ''}>${esc(b.title)}</option>`)
     .join('');
   const noMarkers = state.markers.length
     ? ''
-    : `<div class="banner">Спершу додай свої маркери у «Мій набір» — тоді я зможу їх підібрати.
-         <div><button class="btn small" data-action="tab" data-tab="markers">Перейти до набору</button></div></div>`;
+    : `<div class="banner">Додай свої маркери — тоді я зможу їх підібрати.
+         <div class="step-actions"><button class="btn small" data-action="scan-markers">📷 Скан викрасок</button><button class="btn secondary small" data-action="tab" data-tab="markers">До набору</button></div></div>`;
   const pages = book.pages
     .map(
       (p, i) => `<button class="thumb" data-action="open-page" data-id="${esc(p.id)}" aria-label="Сторінка ${i + 1}">
@@ -161,30 +195,55 @@ function renderBook() {
     )
     .join('');
   const m = getMatcher();
-  const rows = visible.map((item) => renderRow(item, m)).join('');
+  const cov = items.length && state.markers.length ? coverage(book, m) : null;
 
-  return `
+  const head = `
     <div class="book-head">
       <select data-action="switch-book" aria-label="Розмальовка">${options}</select>
       <button class="icon-btn" data-action="book-menu" aria-label="Дії з розмальовкою">✎</button>
     </div>
     <div class="progress">
       <div class="progress-bar"><span style="width:${pct}%"></span></div>
-      <div class="progress-text">Розмальовано ${done} з ${items.length} · ${esc(MEDIA[state.settings.medium].label.toLowerCase())}</div>
+      <div class="progress-text"><span>Розмальовано ${done} з ${items.length}</span>${pct === 100 && items.length ? '<span>🎉 Готово!</span>' : ''}</div>
     </div>
+    ${cov ? `<div class="cov">
+      <span class="cov-chip good">✓ ${cov.good} добре</span>
+      ${cov.ok ? `<span class="cov-chip ok">≈ ${cov.ok} близько</span>` : ''}
+      ${cov.miss.length ? `<button class="cov-chip miss" data-action="missing">✗ ${cov.miss.length} бракує →</button>` : ''}
+    </div>` : ''}
     <div class="pages">
       ${pages}
       <button class="thumb add" data-action="add-pages"><span class="plus">＋</span><span>Фото сторінки</span></button>
     </div>
-    ${noMarkers}
-    ${items.length ? `
-      <div class="legend-tools">
-        <strong>Легенда</strong>
-        <label class="toggle"><input type="checkbox" data-action="hide-done" ${ui.hideDone ? 'checked' : ''}> сховати готові</label>
+    ${noMarkers}`;
+
+  if (!items.length) {
+    return `${head}
+      <div class="cta">
+        <div class="big">🔍</div>
+        <h2>Додай легенду</h2>
+        <p class="muted">Сфотографуй кольорові кружечки з номерами — я знайду всі кольори й пронумерую їх. Потім лише перевір.</p>
+        <button class="btn" data-action="scan-legend">🔍 Розпізнати легенду з фото</button>
+        <button class="btn secondary" data-action="new-item">＋ Додати номер вручну</button>
+      </div>`;
+  }
+
+  const tools = `
+    <div class="legend-tools">
+      <div class="seg-inline" role="tablist">
+        <button role="tab" class="${ui.bookView === 'legend' ? 'on' : ''}" data-action="book-view" data-v="legend">Легенда</button>
+        <button role="tab" class="${ui.bookView === 'paint' ? 'on' : ''}" data-action="book-view" data-v="paint">Малюю</button>
       </div>
-      <ul class="rows">${rows}</ul>`
-    : `<div class="empty small-empty"><p>Легенда порожня. Натисни «＋ Номер» і візьми кольори піпеткою з фото сторінки.</p></div>`}
-    <button class="fab" data-action="new-item">＋ Номер</button>`;
+      <label class="toggle"><input type="checkbox" data-action="hide-done" ${ui.hideDone ? 'checked' : ''}> без готових</label>
+    </div>`;
+  const visible = ui.hideDone ? items.filter((i) => !i.done) : items;
+  const body = ui.bookView === 'paint' ? renderPaint(visible, m) : `<ul class="rows">${visible.map((item) => renderRow(item, m)).join('')}</ul>`;
+  return `${head}${tools}${body}
+    ${visible.length ? '' : '<div class="empty small-empty"><p>Усе розмальовано 🎉</p></div>'}
+    <div class="fabs">
+      <button class="fab secondary" data-action="scan-legend" aria-label="Розпізнати легенду">🔍</button>
+      <button class="fab" data-action="new-item">＋ Номер</button>
+    </div>`;
 }
 
 function renderRow(item, m) {
@@ -194,17 +253,74 @@ function renderRow(item, m) {
        <span class="pen-meta">
          <div class="pen-code">${recipeLabel(chosen)}${pinned ? '<span class="pin">📌</span>' : ''}</div>
          <span class="chip ${chosen.quality.level}">${chosen.quality.label}</span>
+         ${chosen.kind === 'm' ? `<span class="hint">${esc(recipeHint(chosen))}</span>` : ''}
        </span>`
     : `<span class="muted small">немає маркерів</span>`;
   return `
     <li class="row ${item.done ? 'done' : ''}">
       <span class="num" style="background:${item.hex};color:${contrastText(item.hex)}">${esc(item.number)}</span>
       <button class="row-main" data-action="edit-item" data-id="${esc(item.id)}" aria-label="Номер ${esc(item.number)}">
-        <span class="arrow" aria-hidden="true">→</span>
         <span class="pen">${pen}</span>
       </button>
       <button class="check" data-action="toggle-done" data-id="${esc(item.id)}" aria-pressed="${item.done}" aria-label="Розмальовано">✓</button>
     </li>`;
+}
+
+// "Малюю": group the legend by the marker to pick up, lightest first —
+// pick up one marker and colour all of its numbers.
+function renderPaint(items, m) {
+  const groups = new Map();
+  for (const item of items) {
+    const { chosen } = m.resolve(item);
+    if (!chosen) continue;
+    const key = chosen.kind === 'm' ? chosen.key : `1:${chosen.markers[0].id}`;
+    if (!groups.has(key)) groups.set(key, { key, chosen, base: chosen.kind === 'm' ? chosen : null, items: [] });
+    groups.get(key).items.push({ item, chosen });
+  }
+  if (!groups.size) return '<p class="muted">Додай маркери в набір, щоб побачити план.</p>';
+  const L = (hex) => hexToLab(hex)[0];
+  const list = [...groups.values()]
+    .map((g) => {
+      const mk = g.chosen.markers[0];
+      const hex = g.base ? g.base.hex : paperHex(mk);
+      const left = g.items.filter((x) => !x.item.done).length;
+      return { ...g, hex, left, mk };
+    })
+    .sort((a, b) => (a.left === 0) - (b.left === 0) || L(b.hex) - L(a.hex));
+  return `<ol class="paint">${list
+    .map((g, idx) => {
+      const title = g.base ? recipeLabel(g.base) : esc(markerLabel(g.mk));
+      const sub = g.base ? esc(recipeHint(g.base)) : g.mk.name ? esc(g.mk.name) : '';
+      const nums = g.items
+        .sort((a, b) => compareNumbers(a.item.number, b.item.number))
+        .map(({ item, chosen }) => `<button class="pnum ${item.done ? 'done' : ''}" data-action="toggle-done" data-id="${esc(item.id)}"
+            aria-pressed="${item.done}" style="background:${item.hex};color:${contrastText(item.hex)}">${esc(item.number)}${chosen.kind === '2' ? '<sup>×2</sup>' : ''}</button>`)
+        .join('');
+      return `<li class="pgroup ${g.left ? '' : 'finished'}">
+        <div class="pg-head">
+          <span class="pg-step">${idx + 1}</span>
+          ${g.base ? recipeSwatch(g.base, 'lg') : `<span class="swatch lg" style="background:${g.hex}"></span>`}
+          <div class="pg-title"><strong>${title}</strong>${sub ? `<span class="muted small">${sub}</span>` : ''}
+            <span class="muted small">${g.left ? `лишилось ${g.left} з ${g.items.length}` : 'готово ✓'}</span></div>
+          ${g.left ? `<button class="btn secondary small" data-action="group-done" data-ids="${esc(g.items.map((x) => x.item.id).join(','))}">усі ✓</button>` : ''}
+        </div>
+        <div class="pg-nums">${nums}</div>
+      </li>`;
+    })
+    .join('')}</ol>
+    <p class="muted small center">Порядок — від світлих до темних: так спиртові маркери не забруднюють один одного.</p>`;
+}
+
+function hueSort(a, b) {
+  const la = hexToLab(paperHex(a)), lb = hexToLab(paperHex(b));
+  const ca = Math.hypot(la[1], la[2]), cb = Math.hypot(lb[1], lb[2]);
+  const grey = (c) => c < 10;
+  if (grey(ca) !== grey(cb)) return grey(ca) ? 1 : -1;
+  if (grey(ca)) return lb[0] - la[0];
+  const ha = (Math.atan2(la[2], la[1]) * 180) / Math.PI;
+  const hb = (Math.atan2(lb[2], lb[1]) * 180) / Math.PI;
+  const norm = (h) => (h + 360 - 20) % 360; // start from reds
+  return norm(ha) - norm(hb) || lb[0] - la[0];
 }
 
 function renderMarkers() {
@@ -219,15 +335,16 @@ function renderMarkers() {
   if (!state.markers.length) {
     return `
       ${settingsCard}
-      <div class="empty">
+      <div class="cta">
         <div class="big">🎨</div>
-        <h1>Мій набір</h1>
-        <p>Додай маркери чи олівці, якими малюєш. Найточніше — зроби викраски на папері своєї книжки, сфотографуй і візьми колір піпеткою.</p>
-        <button class="btn" data-action="new-marker">＋ Додати маркер</button>
+        <h2>Мій набір</h2>
+        <p class="muted">Розмалюй на папері книжки по маленькому квадратику кожним маркером, підпиши коди й сфотографуй — я сам знайду всі кольори.</p>
+        <button class="btn" data-action="scan-markers">📷 Скан викрасок</button>
+        <button class="btn secondary" data-action="new-marker">＋ Додати маркер вручну</button>
       </div>`;
   }
-  const cards = [...state.markers]
-    .sort((a, b) => compareNumbers(markerLabel(a), markerLabel(b)))
+  const sorted = [...state.markers].sort(ui.markerSort === 'code' ? (a, b) => compareNumbers(markerLabel(a), markerLabel(b)) : hueSort);
+  const cards = sorted
     .map(
       (mk) => `
       <button class="marker-card" data-action="edit-marker" data-id="${esc(mk.id)}">
@@ -240,10 +357,19 @@ function renderMarkers() {
     .join('');
   return `
     ${settingsCard}
-    <h1>Мій набір</h1>
-    <p class="muted small">${state.markers.length} шт. Великий кружок — як ляже на папір, маленький — колір за кодом.</p>
+    <div class="section-head">
+      <h1>Мій набір <span class="count">${state.markers.length}</span></h1>
+      <div class="seg-inline" role="group" aria-label="Сортування">
+        <button class="${ui.markerSort !== 'code' ? 'on' : ''}" data-action="marker-sort" data-v="hue">за кольором</button>
+        <button class="${ui.markerSort === 'code' ? 'on' : ''}" data-action="marker-sort" data-v="code">за кодом</button>
+      </div>
+    </div>
+    <p class="muted small">Великий кружок — як ляже на папір, маленький — колір за кодом.</p>
     <div class="grid">${cards}</div>
-    <button class="fab" data-action="new-marker">＋ Маркер</button>`;
+    <div class="fabs">
+      <button class="fab secondary" data-action="scan-markers" aria-label="Скан викрасок">📷</button>
+      <button class="fab" data-action="new-marker">＋ Маркер</button>
+    </div>`;
 }
 
 // ---------- In-page dialogs (alert/confirm/prompt are blocked in artifacts) ----------
@@ -356,11 +482,16 @@ function markerSheet(marker) {
           if (isNew) markerSheet(null); // quick-add the next one
           return;
         }
-        if (action === 'delete' && (await askConfirm('Видалити цей маркер?', 'Видалити'))) {
+        if (action === 'delete') {
+          const before = JSON.stringify({ markers: state.markers, books: state.books });
           state.markers = state.markers.filter((m) => m.id !== draft.id);
           state.books.forEach((b) => b.items.forEach((i) => i.pick?.includes(draft.id) && (i.pick = null)));
           closeSheet();
           commit();
+          toast(`Маркер ${markerLabel(draft)} видалено`, {
+            label: 'Скасувати',
+            run: () => { Object.assign(state, JSON.parse(before)); commit(); },
+          });
         }
       },
       (el) => {
@@ -435,10 +566,13 @@ function itemSheet(item) {
           if (isNew) { toast(`Номер ${draft.number} додано`); itemSheet(null); }
           return;
         }
-        if (action === 'delete' && (await askConfirm(`Видалити номер ${draft.number}?`, 'Видалити'))) {
-          book.items = book.items.filter((i) => i.id !== draft.id);
+        if (action === 'delete') {
+          const idx = book.items.findIndex((i) => i.id === draft.id);
+          const removed = book.items[idx];
+          book.items.splice(idx, 1);
           closeSheet();
           commit();
+          toast(`Номер ${draft.number} видалено`, { label: 'Скасувати', run: () => { book.items.splice(idx, 0, removed); commit(); } });
         }
       }
     );
@@ -522,6 +656,75 @@ async function newBook() {
   commit();
 }
 
+// ---------- Automatic scans ----------
+
+async function addPhotoToBook(book, blob) {
+  try {
+    const small = await shrinkPhoto(blob);
+    const imageId = uid();
+    await putImage(imageId, small);
+    book.pages.push({ id: uid(), imageId, title: '' });
+  } catch { /* keep going without the photo */ }
+}
+
+async function scanLegend(imageId) {
+  const book = activeBook();
+  if (!book) return newBook();
+  const res = await openScan({
+    dialog: scanDlg, fileInput: photoInput, mode: 'legend', pages: book.pages,
+    startNumber: parseInt(nextNumber(book.items), 10), paperHex: state.settings.paper,
+    getImage, toast, initialImageId: imageId,
+  });
+  if (!res) return;
+  let added = 0, updated = 0;
+  for (const { label, hex } of res.items) {
+    const existing = book.items.find((i) => i.number === label);
+    if (existing) { existing.hex = hex; existing.pick = null; updated++; }
+    else { book.items.push({ id: uid(), number: label, hex, pick: null, done: false }); added++; }
+  }
+  if (res.photo) await addPhotoToBook(book, res.photo);
+  ui.tab = 'book';
+  ui.bookView = 'legend';
+  commit();
+  toast(`Додано номерів: ${added}${updated ? `, оновлено: ${updated}` : ''}. Звір номери з книжкою.`);
+}
+
+async function scanMarkers() {
+  const res = await openScan({
+    dialog: scanDlg, fileInput: photoInput, mode: 'swatches', pages: [],
+    paperHex: state.settings.paper, getImage, toast,
+  });
+  if (!res) return;
+  const start = state.markers.length;
+  res.items.forEach(({ label, hex }, i) =>
+    state.markers.push({ id: uid(), code: label, name: label ? '' : `Викраска ${start + i + 1}`, hex, source: 'swatch' })
+  );
+  ui.tab = 'markers';
+  commit();
+  toast(`Додано маркерів: ${res.items.length}. Коди можна дописати, торкнувшись маркера.`);
+}
+
+function missingSheet() {
+  const book = activeBook();
+  const { miss } = coverage(book, getMatcher());
+  openSheet(
+    `<div class="sheet-head"><h2>Чого бракує</h2>
+       <button class="icon-btn" data-action="close" aria-label="Закрити">✕</button></div>
+     <p class="muted small">Для цих номерів у наборі немає досить близького маркера. Можна закріпити найкращий варіант вручну або пошукати маркер такого кольору.</p>
+     <ul class="alts">${miss
+       .map(({ item, chosen }) => `<li><button class="alt" data-action="open-item" data-id="${esc(item.id)}">
+          <span class="num sm" style="background:${item.hex};color:${contrastText(item.hex)}">${esc(item.number)}</span>
+          <span class="grow"><strong>Потрібен: ${item.hex}</strong><br>
+            <span class="muted small">найближче: ${recipeLabel(chosen)} · ΔE ${chosen.dE.toFixed(1)}</span></span>
+          ${recipeSwatch(chosen)}</button></li>`)
+       .join('')}</ul>`,
+    (action, btn) => {
+      if (action === 'close') return closeSheet();
+      if (action === 'open-item') { closeSheet(); itemSheet(book.items.find((i) => i.id === btn.dataset.id)); }
+    }
+  );
+}
+
 // ---------- Page photos ----------
 
 pagesInput.onchange = async () => {
@@ -556,6 +759,7 @@ async function openPage(page) {
       <span class="grow"></span>
       <button class="icon-btn" data-v="out" aria-label="Зменшити">−</button>
       <button class="icon-btn" data-v="in" aria-label="Збільшити">＋</button>
+      <button class="icon-btn" data-v="scan" aria-label="Розпізнати легенду">🔍</button>
       <button class="icon-btn" data-v="rename" aria-label="Перейменувати">✎</button>
       <button class="icon-btn" data-v="delete" aria-label="Видалити фото">🗑</button>
     </div>
@@ -567,6 +771,10 @@ async function openPage(page) {
     if (a === 'in' || a === 'out') {
       zoom = Math.max(1, Math.min(5, zoom * (a === 'in' ? 1.5 : 1 / 1.5)));
       if (img) img.style.width = `${zoom * 100}%`;
+    }
+    if (a === 'scan') {
+      viewer.close();
+      return scanLegend(page.imageId);
     }
     if (a === 'rename') {
       const t = await askText('Назва сторінки', page.title, 'напр. «Сова» або «стор. 12»');
@@ -697,8 +905,9 @@ function pickColor(initial, opts = {}) {
         const ctx = canvas.getContext('2d', { willReadFrequently: true });
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         image = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-        white = null;
-        wbLabel.textContent = 'баланс білого: не задано';
+        // Automatic white balance from the paper; a tap on white paper overrides it.
+        white = estimatePaper(image, canvas.width, canvas.height);
+        wbLabel.textContent = 'баланс білого: авто ✓';
         $('#p-photo', picker).hidden = false;
         loupe.hidden = true;
         $('#p-photo', picker).scrollIntoView({ block: 'nearest' });
@@ -821,7 +1030,7 @@ importInput.onchange = async () => {
 // ---------- Global events ----------
 
 document.addEventListener('click', (e) => {
-  if ([sheet, picker, ask, viewer].some((d) => d.contains(e.target))) return;
+  if ([sheet, picker, ask, viewer, scanDlg].some((d) => d.contains(e.target))) return;
   const btn = e.target.closest('[data-action]');
   if (!btn) return;
   const { action, id } = btn.dataset;
@@ -839,16 +1048,30 @@ document.addEventListener('click', (e) => {
     case 'toggle-done': {
       const item = book.items.find((i) => i.id === id);
       item.done = !item.done;
+      try { if (item.done) navigator.vibrate?.(12); } catch { /* no haptics */ }
       commit();
       break;
     }
     case 'new-marker': markerSheet(null); break;
+    case 'scan-legend': scanLegend(); break;
+    case 'scan-markers': scanMarkers(); break;
+    case 'missing': missingSheet(); break;
+    case 'book-view': ui.bookView = btn.dataset.v; render(); break;
+    case 'marker-sort': ui.markerSort = btn.dataset.v; render(); break;
+    case 'group-done': {
+      const ids = new Set(btn.dataset.ids.split(','));
+      const changed = book.items.filter((i) => ids.has(i.id) && !i.done);
+      changed.forEach((i) => (i.done = true));
+      commit();
+      toast(`Відмічено: ${changed.length}`, { label: 'Скасувати', run: () => { changed.forEach((i) => (i.done = false)); commit(); } });
+      break;
+    }
     case 'edit-marker': markerSheet(state.markers.find((m) => m.id === id)); break;
   }
 });
 
 document.addEventListener('change', (e) => {
-  if ([sheet, picker, ask, viewer].some((d) => d.contains(e.target))) return;
+  if ([sheet, picker, ask, viewer, scanDlg].some((d) => d.contains(e.target))) return;
   const action = e.target.dataset?.action;
   if (action === 'switch-book') { state.activeBookId = e.target.value; commit(); }
   if (action === 'hide-done') { ui.hideDone = e.target.checked; render(); }

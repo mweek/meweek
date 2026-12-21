@@ -1,5 +1,5 @@
 // Offline cache: serve from cache, refresh in the background (stale-while-revalidate).
-const CACHE = 'colormatch-v2';
+const CACHE = 'colormatch-v3';
 const ASSETS = [
   './',
   'index.html',
@@ -11,6 +11,8 @@ const ASSETS = [
   'js/store.js',
   'js/paper.js',
   'js/images.js',
+  'js/detect.js',
+  'js/scan.js',
   'icons/icon.svg',
   'icons/icon-192.png',
   'icons/icon-512.png',
