@@ -1,5 +1,5 @@
 // Offline cache: serve from cache, refresh in the background (stale-while-revalidate).
-const CACHE = 'colormatch-v8';
+const CACHE = 'colormatch-v9';
 const ASSETS = [
   './',
   'index.html',

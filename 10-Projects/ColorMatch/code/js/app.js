@@ -120,8 +120,9 @@ function contactSheets(image, scale, boxes, mode) {
       // Codes are printed under a swatch; legend numbers inside or beside the patch.
       const box = mode === 'swatches'
         ? { x: x - w * 0.3, y: y - h * 0.2, w: w * 1.6, h: h * 2.3 }
-        : { x: x - w * 0.9, y: y - h * 0.9, w: w * 2.8, h: h * 2.8 };
-      return { sx: box.x / scale, sy: box.y / scale, sw: box.w / scale, sh: box.h / scale };
+        : { x: x - w * 0.7, y: y - h * 0.7, w: w * 2.4, h: h * 2.4 };
+      return { sx: box.x / scale, sy: box.y / scale, sw: box.w / scale, sh: box.h / scale,
+        mark: { x: (x - box.x) / scale, y: (y - box.y) / scale, w: w / scale, h: h / scale } };
     });
     const th = Math.round(Math.min(260, Math.max(90, tw * (crops[0].sh / crops[0].sw)))) + head;
     const rows = Math.ceil(part.length / cols);
@@ -140,6 +141,11 @@ function contactSheets(image, scale, boxes, mode) {
       g.fillText(`#${start + i + 1}`, x + 8, y + 23);
       const k = Math.min((tw - 6) / cr.sw, (th - head - 6) / cr.sh);
       g.drawImage(image, cr.sx, cr.sy, cr.sw, cr.sh, x + 3, y + head + 3, cr.sw * k, cr.sh * k);
+      // Neighbouring patches show up in the tile too: frame the one to read.
+      g.strokeStyle = '#e8590c';
+      g.lineWidth = 3;
+      g.strokeRect(x + 3 + cr.mark.x * k - 3, y + head + 3 + cr.mark.y * k - 3, cr.mark.w * k + 6, cr.mark.h * k + 6);
+      g.lineWidth = 1;
       g.strokeStyle = '#adb5bd';
       g.strokeRect(x + 0.5, y + 0.5, tw - 1, th - 1);
     });
@@ -154,8 +160,8 @@ async function readLabels({ image, scale, boxes, mode }) {
   const sample = await getSample();
   if (!sample) throw Object.assign(new Error('unavailable'), { code: 'not_granted' });
   const what = mode === 'swatches'
-    ? 'Each tile is cut from a photo of a marker colour chart: one colour swatch with its marker code printed under or next to it (for example "631", "R14", "BG3", "YR02"). A colour name in Chinese or another language may follow the code: ignore the name. Read the code of the swatch in the middle of the tile, exactly as printed.'
-    : 'Each tile is cut from a colouring book page legend: one colour patch with its legend number printed inside it or right next to it. Read that legend number (digits, maybe with a letter).';
+    ? 'Each tile is cut from a photo of a marker colour chart: one colour swatch with its marker code printed under or next to it (for example "631", "R14", "BG3", "YR02"). A colour name in Chinese or another language may follow the code: ignore the name. Read the code of the swatch inside the orange frame, exactly as printed.'
+    : 'Each tile is cut from a photo of a colouring book legend: colour patches (squares, diamonds or circles), each with its legend label printed inside the patch (often in white) or right next to it. The photo may be taken at an angle, so the label may be rotated or slanted. Read the label of the patch inside the orange frame: one or two digits, or a single letter (Hachette legends use 1–9, 0 and A–F), exactly as printed.';
   const out = new Array(boxes.length).fill('');
   for (const sh of contactSheets(image, scale, boxes, mode)) {
     const blob = await toBlob(sh.canvas);
@@ -837,19 +843,23 @@ async function scanMarkers() {
     paperHex: state.settings.paper, getImage, toast, readLabels: aiReady ? readLabels : null,
   });
   if (!res) return;
-  if (res.redirect === 'picture') {
-    // A coloured picture came into the swatch scan: its colours go to a colouring
-    // page (the open one if it is still empty, otherwise a new one).
+  if (res.redirect === 'picture' || res.redirect === 'numbers') {
+    // A coloured picture or a numbered legend came into the swatch scan: its
+    // colours go to a colouring book (the open one if it is still empty,
+    // otherwise a new one).
+    const picture = res.redirect === 'picture';
     let book = activeBook();
     if (!book || book.items.length) {
-      const title = await askText('Нова розмальовка', `Розмальовка ${state.books.length + 1}`, 'Назва картинки, напр. «Лотсо, стор. 43»');
+      const title = picture
+        ? await askText('Нова розмальовка', `Розмальовка ${state.books.length + 1}`, 'Назва картинки, напр. «Лотсо, стор. 43»')
+        : await askText('Нова розмальовка', `Hachette, том ${state.books.length + 1}`, 'Назва книжки, напр. «Hachette, том 11»');
       if (!title) return;
-      book = { id: uid(), title, kind: 'palette', pages: [], items: [] };
+      book = { id: uid(), title, kind: picture ? 'palette' : 'numbers', pages: [], items: [] };
       state.books.push(book);
       state.activeBookId = book.id;
       commit();
     }
-    return scanLegend(null, { blob: res.blob, kind: 'picture' });
+    return scanLegend(null, { blob: res.blob, kind: res.redirect });
   }
   const start = state.markers.length;
   res.items.forEach(({ label, hex }, i) =>

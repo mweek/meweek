@@ -195,3 +195,64 @@ test('a dark patch with a blurred rim keeps its dark colour', () => {
   const want = cols[0].map((v, c) => (v / paper[c]) * 255);
   swatches[0].rgb.forEach((v, c) => assert.ok(Math.abs(v - want[c]) < 12, `${swatches[0].rgb} vs ${want.map(Math.round)}`));
 });
+
+// A legend photographed at a slant: tilted squares (diamonds at 45°), larger
+// towards the camera, each with a big letter that touches nothing, on a page
+// full of drawing lines. Found in order along the row, whatever the angle.
+function makeTiltedLegend(angle) {
+  const w = 700, h = 520;
+  const data = new Uint8ClampedArray(w * h * 4);
+  const put = (x, y, c) => {
+    if (x < 0 || y < 0 || x >= w || y >= h) return;
+    const i = (y * w + x) * 4;
+    data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(x, y, [224, 224, 228]);
+  // drawing: grey loops
+  for (let k = 0; k < 14; k++) {
+    const cx = 60 + ((k * 137) % 580), cy = 40 + ((k * 89) % 180), r = 25 + (k % 4) * 12;
+    for (let t = 0; t < 628; t++) for (let d = 0; d < 2; d++) put(Math.round(cx + (r + d) * Math.cos(t / 100)), Math.round(cy + (r + d) * 0.7 * Math.sin(t / 100)), [120, 120, 125]);
+  }
+  const colours = [[30, 30, 32], [140, 160, 200], [100, 120, 170], [60, 62, 66], [140, 110, 85], [95, 70, 55], [215, 200, 40], [215, 110, 40], [150, 50, 45], [60, 110, 60], [80, 80, 140], [85, 70, 120]];
+  const a = (angle * Math.PI) / 180, ux = Math.cos(a), uy = Math.sin(a);
+  const halves = colours.map((_, k) => 17 + k * 0.7); // perspective: nearer ones bigger
+  const steps = halves.map((hf) => hf * 2.7);
+  const total = steps.reduce((a, b) => a + b, 0);
+  let t = -total / 2;
+  colours.forEach((c, k) => {
+    const half = halves[k];
+    t += steps[k] / 2;
+    const cx = 350 + t * ux, cy = 350 + t * uy * 0.55; // flattened by the camera angle
+    t += steps[k] / 2;
+    for (let y = -half * 1.5; y <= half * 1.5; y++) for (let x = -half * 1.5; x <= half * 1.5; x++) {
+      const rx = x * ux + y * uy, ry = -x * uy + y * ux; // square aligned with the row
+      if (Math.abs(rx) <= half && Math.abs(ry) <= half) {
+        const letter = Math.abs(rx) < half * 0.12 && Math.abs(ry) < half * 0.6; // a bar of a letter
+        put(Math.round(cx + x), Math.round(cy + y), letter ? [235, 235, 235] : c);
+      }
+    }
+  });
+  // camera blur
+  for (let pass = 0; pass < 2; pass++) {
+    const src = data.slice();
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) for (let ch = 0; ch < 3; ch++) {
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) sum += src[((y + dy) * w + x + dx) * 4 + ch];
+      data[(y * w + x) * 4 + ch] = sum / 9;
+    }
+  }
+  return { data, w, h, colours };
+}
+
+for (const angle of [-40, -15, 0, 30, 45]) {
+  test(`a legend tilted by ${angle}° is found whole and in order`, () => {
+    const { data, w, h, colours } = makeTiltedLegend(angle);
+    const r = detectSwatches(data, w, h);
+    assert.equal(r.swatches.length, colours.length, `${angle}°: ${r.swatches.length} ${JSON.stringify(r.dbg)}`);
+    assert.equal(r.layout, 'lines');
+    r.swatches.forEach((s, k) => {
+      const d = s.raw.reduce((sum, v, c) => sum + Math.abs(v - colours[k][c]), 0);
+      assert.ok(d < 45, `${angle}° #${k}: ${s.raw} vs ${colours[k]}`);
+    });
+  });
+}

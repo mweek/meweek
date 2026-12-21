@@ -46,6 +46,7 @@ export function openScan(opts) {
     let lastBlob = null; // the photo on screen, to hand over as a picture
     let userKind = false; // the person picked the kind for this photo themselves
     let pictureHint = false; // a coloured picture was opened in the swatch scan
+    let legendHint = false; // a numbered legend (a row of patches) was opened in the swatch scan
     const finish = (v) => {
       if (settled) return;
       settled = true;
@@ -83,6 +84,8 @@ export function openScan(opts) {
             <p class="small muted" id="s-status" aria-live="polite"></p>
             <div class="scan-note" id="s-note" hidden><p>Схоже, це кольорова картинка, а не картка викрасок.</p>
               <button class="btn block" data-s="as-picture">🖼 Взяти всі її кольори для розмальовки</button></div>
+            <div class="scan-note" id="s-note-legend" hidden><p>Схоже, це легенда розмальовки (ряд кольорів з номерами), а не картка викрасок.</p>
+              <button class="btn block" data-s="as-legend">🔢 Додати як легенду розмальовки</button></div>
             <ul class="scan-grid" id="s-list"></ul>
           </div>
         </div>
@@ -122,6 +125,7 @@ export function openScan(opts) {
       // Let the "searching" state paint before the heavy work.
       setTimeout(() => {
         if (isPicture()) {
+          legendHint = false;
           const pal = extractPalette(img.data, img.w, img.h, { rect, count });
           detection = { paper: pal.paper };
           found = pal.colors.map((c) => ({ ...c, cx: c.x, cy: c.y, point: true, white: pal.paper }));
@@ -131,6 +135,8 @@ export function openScan(opts) {
           // The app tells by itself that the photo is a coloured picture.
           const picture = detection.picture && found.length < 4 && !rect;
           pictureHint = picture && !legend;
+          // A row (or a few rows) of patches at any angle, not a card grid: a legend.
+          legendHint = !legend && !picture && !rect && detection.layout === 'lines' && found.length >= 4 && found.length <= 40;
           if (picture && legend && !userKind) {
             kind = 'picture';
             const pal = extractPalette(img.data, img.w, img.h, { rect, count });
@@ -271,6 +277,7 @@ export function openScan(opts) {
         : `Торкнись зайвого, щоб прибрати.${legend ? '' : readLabels ? ' Коди — «✨ Прочитати коди» або вручну.' : ' Впиши коди маркерів.'}`;
       $('#s-status', dialog).textContent = found.length ? `Знайдено: ${found.length}. ${tip}` : nothing;
       $('#s-note', dialog).hidden = !pictureHint;
+      $('#s-note-legend', dialog).hidden = !legendHint;
       $('#s-list', dialog).innerHTML = found
         .map((s, i) => {
           const hex = hexOf(s);
@@ -464,6 +471,7 @@ export function openScan(opts) {
       if (a === 'fewer' || a === 'more') { count = Math.max(3, Math.min(30, count + (a === 'more' ? 3 : -3))); run(); }
       if (a === 'toggle') toggle(+b.dataset.i);
       if (a === 'as-picture') finish({ redirect: 'picture', blob: lastBlob });
+      if (a === 'as-legend') finish({ redirect: 'numbers', blob: lastBlob });
       if (a === 'ai') ai(b);
       if (a === 'done') {
         const out = kept().map(({ s, i }) => ({ label: labels[i], hex: hexOf(s) }));

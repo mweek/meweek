@@ -113,7 +113,7 @@ export function detectSwatches(data, width, height, opts = {}) {
       const seed = y * width + x;
       if (edge[seed] || label[seed] !== -1) continue;
       const id = regions.length;
-      let sp = 0, area = 0, sr = 0, sg = 0, sb = 0;
+      let sp = 0, area = 0, sr = 0, sg = 0, sb = 0, mx = 0, my = 0, mxx = 0, myy = 0, mxy = 0;
       let minX = x, maxX = x, minY = y, maxY = y;
       stack[sp++] = seed;
       label[seed] = id;
@@ -121,6 +121,7 @@ export function detectSwatches(data, width, height, opts = {}) {
         const k = stack[--sp];
         const kx = k % width, ky = (k - kx) / width;
         area++;
+        mx += kx; my += ky; mxx += kx * kx; myy += ky * ky; mxy += kx * ky;
         sr += sm[k * 3]; sg += sm[k * 3 + 1]; sb += sm[k * 3 + 2];
         if (kx < minX) minX = kx; if (kx > maxX) maxX = kx;
         if (ky < minY) minY = ky; if (ky > maxY) maxY = ky;
@@ -134,8 +135,101 @@ export function detectSwatches(data, width, height, opts = {}) {
           stack[sp++] = q;
         }
       }
-      regions.push({ id, area, x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1, mean: [sr / area, sg / area, sb / area] });
+      regions.push({ id, ids: [id], area, x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1, mean: [sr / area, sg / area, sb / area], m: [mx, my, mxx, myy, mxy] });
     }
+  }
+
+  // Convex hull of the pixels labelled with any of `ids` inside box b: its
+  // area, how much of its smallest enclosing rectangle (at any angle) it
+  // fills, and that rectangle's aspect.
+  const hullOf = (ids, b) => {
+    const pts = [];
+    for (let y = b.y; y < b.y + b.h; y++) {
+      let lo = -1, hi = -1;
+      for (let x = b.x; x < b.x + b.w; x++) if (ids.has(label[y * width + x])) { if (lo < 0) lo = x; hi = x; }
+      if (lo >= 0) pts.push([lo, y], [hi + 1, y], [lo, y + 1], [hi + 1, y + 1]);
+    }
+    if (pts.length < 8) return null;
+    pts.sort((a, c) => a[0] - c[0] || a[1] - c[1]);
+    const cross = (o, a, c) => (a[0] - o[0]) * (c[1] - o[1]) - (a[1] - o[1]) * (c[0] - o[0]);
+    const chain = (list) => {
+      const out = [];
+      for (const q of list) {
+        while (out.length >= 2 && cross(out[out.length - 2], out[out.length - 1], q) <= 0) out.pop();
+        out.push(q);
+      }
+      out.pop();
+      return out;
+    };
+    const hull = chain(pts).concat(chain(pts.slice().reverse()));
+    let area = 0;
+    for (let k = 0; k < hull.length; k++) {
+      const a = hull[k], c = hull[(k + 1) % hull.length];
+      area += a[0] * c[1] - c[0] * a[1];
+    }
+    area = Math.abs(area) / 2;
+    if (area < 9) return null;
+    // Smallest enclosing rectangle: one of its sides lies along a hull edge.
+    let best = Infinity, aspect = 1;
+    for (let k = 0; k < hull.length; k++) {
+      const a = hull[k], c = hull[(k + 1) % hull.length];
+      const len = Math.hypot(c[0] - a[0], c[1] - a[1]);
+      if (!len) continue;
+      const ux = (c[0] - a[0]) / len, uy = (c[1] - a[1]) / len;
+      let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+      for (const q of hull) {
+        const u = q[0] * ux + q[1] * uy, v = -q[0] * uy + q[1] * ux;
+        if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
+      }
+      const rect = (u1 - u0) * (v1 - v0);
+      if (rect < best) { best = rect; aspect = Math.max(u1 - u0, v1 - v0) / Math.max(1, Math.min(u1 - u0, v1 - v0)); }
+    }
+    return { area, fill: area / best, aspect };
+  };
+
+  // Pieces of one patch cut apart by a big printed digit or letter: their boxes
+  // overlap and their colour is the same. Join them back into one region.
+  const minPx = Math.max(20, total * 0.00002);
+  const maxPx = p.maxArea * total;
+  const parts = regions.filter((r) => r.area >= minPx / 3 && r.area <= maxPx).sort((a, c) => a.x - c.x);
+  const root = new Map(parts.map((r) => [r, r]));
+  const find = (r) => { while (root.get(r) !== r) r = root.get(r); return r; };
+  for (let a = 0; a < parts.length; a++) {
+    const A = parts[a];
+    for (let c = a + 1; c < parts.length && parts[c].x < A.x + A.w * 1.4; c++) {
+      const C = parts[c];
+      if (Math.abs(A.mean[0] - C.mean[0]) + Math.abs(A.mean[1] - C.mean[1]) + Math.abs(A.mean[2] - C.mean[2]) > 42) continue;
+      // Halves of one patch round a letter overlap a lot along both axes;
+      // letters of a printed caption side by side (or lines of text one
+      // above another) barely overlap along one of them.
+      const ix = Math.min(A.x + A.w, C.x + C.w) - Math.max(A.x, C.x), iy = Math.min(A.y + A.h, C.y + C.h) - Math.max(A.y, C.y);
+      if (ix < 0.35 * Math.min(A.w, C.w) || iy < 0.35 * Math.min(A.h, C.h)) {
+        // Side by side across a letter stroke: close, of a size, and together
+        // one compact, nearly square shape that they mostly cover (two
+        // neighbouring swatches make a 2:1 block; caption letters cover
+        // little of their hull).
+        if (ix < -0.4 * Math.min(A.w, C.w) || iy < -0.4 * Math.min(A.h, C.h)) continue;
+        if (Math.max(A.area, C.area) > 3 * Math.min(A.area, C.area)) continue;
+        const bx = Math.min(A.x, C.x), by = Math.min(A.y, C.y);
+        const box = { x: bx, y: by, w: Math.max(A.x + A.w, C.x + C.w) - bx, h: Math.max(A.y + A.h, C.y + C.h) - by };
+        const hl = hullOf(new Set([A.id, C.id]), box);
+        if (!hl || (A.area + C.area) / hl.area < 0.5 || hl.fill < 0.8 || hl.aspect > 1.5) continue;
+      }
+      const ra = find(A), rc = find(C);
+      if (ra !== rc) root.set(rc, ra);
+    }
+  }
+  const joined = new Map();
+  for (const r of parts) {
+    const top = find(r);
+    const g = joined.get(top);
+    if (!g) { joined.set(top, { ...r, ids: [r.id], m: r.m.slice(), mean: r.mean.slice() }); continue; }
+    const x1g = Math.max(g.x + g.w, r.x + r.w), y1g = Math.max(g.y + g.h, r.y + r.h);
+    g.x = Math.min(g.x, r.x); g.y = Math.min(g.y, r.y); g.w = x1g - g.x; g.h = y1g - g.y;
+    g.mean = g.mean.map((v, c) => (v * g.area + r.mean[c] * r.area) / (g.area + r.area));
+    g.area += r.area;
+    g.m = g.m.map((v, c) => v + r.m[c]);
+    g.ids.push(r.id);
   }
 
   // Light, neutral pixel = paper (allowing for shade across the sheet).
@@ -144,17 +238,99 @@ export function detectSwatches(data, width, height, opts = {}) {
     return Math.max(r, g, b) - Math.min(r, g, b) < 34 && lumOf(r, g, b) > paperLum * 0.6;
   };
 
-  const minPx = Math.max(20, total * 0.00002);
-  const maxPx = p.maxArea * total;
+  // Shape at any angle. The holes are filled first (a printed digit or letter,
+  // specks of glare): everything in the box that cannot be reached from its
+  // border without crossing the region. Then the second moments of the filled
+  // shape: a filled rectangle at any tilt (a square, a diamond) has
+  // area = 12·√det(Σ), a disc 5% more; ragged or hollow shapes much less.
+  const tiltOk = (r) => {
+    // Box with a margin, region mask, then a closing (grow, then shrink back
+    // by the same amount) to seal gaps where a letter touches the patch edge.
+    const rad = Math.max(2, Math.round(Math.sqrt(r.area) * 0.15));
+    const w = r.w + 4 * rad, h = r.h + 4 * rad, ox = r.x - 2 * rad, oy = r.y - 2 * rad;
+    if (w * h > 400000) return false;
+    const ids = new Set(r.ids);
+    let m = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const gx = ox + x, gy = oy + y;
+      if (gx >= x0 && gy >= y0 && gx < x1 && gy < y1 && ids.has(label[gy * width + gx])) m[y * w + x] = 1;
+    }
+    // Square max/min filter, separable: sliding-window counts along rows, then
+    // columns (the margin keeps the shape away from the box border).
+    const win = 2 * rad + 1;
+    const pass = (src, grow) => {
+      const tmp = new Uint8Array(w * h), dst = new Uint8Array(w * h);
+      for (let y = 0; y < h; y++) {
+        let c = 0;
+        for (let x = 0; x < Math.min(rad, w); x++) c += src[y * w + x];
+        for (let x = 0; x < w; x++) {
+          if (x + rad < w) c += src[y * w + x + rad];
+          if (x - rad - 1 >= 0) c -= src[y * w + x - rad - 1];
+          tmp[y * w + x] = grow ? (c > 0 ? 1 : 0) : (c === win ? 1 : 0);
+        }
+      }
+      for (let x = 0; x < w; x++) {
+        let c = 0;
+        for (let y = 0; y < Math.min(rad, h); y++) c += tmp[y * w + x];
+        for (let y = 0; y < h; y++) {
+          if (y + rad < h) c += tmp[(y + rad) * w + x];
+          if (y - rad - 1 >= 0) c -= tmp[(y - rad - 1) * w + x];
+          dst[y * w + x] = grow ? (c > 0 ? 1 : 0) : (c === win ? 1 : 0);
+        }
+      }
+      return dst;
+    };
+    m = pass(pass(m, true), false);
+    // Fill holes: whatever the outside cannot reach belongs to the shape.
+    const out = new Uint8Array(w * h);
+    const st = [];
+    const push = (x, y) => { const k = y * w + x; if (!out[k] && !m[k]) { out[k] = 1; st.push(k); } };
+    for (let x = 0; x < w; x++) { push(x, 0); push(x, h - 1); }
+    for (let y = 0; y < h; y++) { push(0, y); push(w - 1, y); }
+    while (st.length) {
+      const k = st.pop(), x = k % w, y = (k - x) / w;
+      if (x > 0) push(x - 1, y); if (x < w - 1) push(x + 1, y);
+      if (y > 0) push(x, y - 1); if (y < h - 1) push(x, y + 1);
+    }
+    let a = 0, mx = 0, my = 0, mxx = 0, myy = 0, mxy = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      if (out[y * w + x]) continue;
+      a++; mx += x; my += y; mxx += x * x; myy += y * y; mxy += x * y;
+    }
+    if (a < 9) return false;
+    mx /= a; my /= a;
+    const sxx = mxx / a - mx * mx, syy = myy / a - my * my, sxy = mxy / a - mx * my;
+    const det = Math.max(1e-6, sxx * syy - sxy * sxy), half = (sxx + syy) / 2;
+    const disc = Math.sqrt(Math.max(0, half * half - det));
+    const solid = a / (12 * Math.sqrt(det));
+    const elong = Math.sqrt((half + disc) / Math.max(1e-6, half - disc));
+    return solid >= 0.8 && solid <= 1.25 && elong <= p.maxAspect;
+  };
+
+  // Pieces of one patch cut apart by a big letter: their convex hull is the
+  // patch. Compact (fills most of its smallest enclosing rectangle, at any
+  // angle: a square, a diamond, a disc) and mostly covered by the pieces
+  // (the blurred rim and the letter eat the rest). Lines, rings and
+  // scribbles cover little of their hull.
+  const hullOk = (r) => {
+    const h = hullOf(new Set(r.ids), r);
+    return !!h && r.area / h.area >= 0.45 && h.fill >= 0.75 && h.aspect <= p.maxAspect;
+  };
+
   const cands = [];
   const dbg = { regions: regions.length, size: 0, frame: 0, shape: 0, ring: 0, island: 0 };
-  for (const r of regions) {
+  for (const r of joined.values()) {
     if (r.area < minPx || r.area > maxPx) { dbg.size++; continue; }
     if (r.x <= x0 || r.y <= y0 || r.x + r.w >= x1 || r.y + r.h >= y1) { dbg.frame++; continue; } // cut by the frame
     // The blurred rim (edge pixels inside the box) counts as part of the shape.
     const fill = Math.min(1, (r.area + 2 * (r.w + r.h)) / (r.w * r.h));
     const aspect = Math.max(r.w / r.h, r.h / r.w);
-    if (fill < p.minFill || aspect > p.maxAspect) { dbg.shape++; continue; }
+    // Shape at any angle, from the second moments: a filled rectangle (or a
+    // tilted square, a diamond) gives area = 12·√det(Σ), a disc a little more;
+    // ragged or hollow regions give much less.
+    const ax = r.m[0] / r.area, ay = r.m[1] / r.area;
+    const boxOk = fill >= p.minFill && aspect <= p.maxAspect;
+    if (!boxOk && !tiltOk(r) && !hullOk(r)) { dbg.shape++; continue; }
     // Ring just outside the box: mostly paper, and gives the local white.
     // Swatches on a card sit close together, so walk outward a few pixels from
     // each point of the outline and take the first paper pixel met.
@@ -179,6 +355,7 @@ export function detectSwatches(data, width, height, opts = {}) {
     const stepX = Math.max(1, Math.floor(r.w / 24)), stepY = Math.max(1, Math.floor(r.h / 24));
     for (let x = r.x; x < r.x + r.w; x += stepX) { probe(x, r.y, 0, -1); probe(x, r.y + r.h - 1, 0, 1); }
     for (let y = r.y; y < r.y + r.h; y += stepY) { probe(r.x, y, -1, 0); probe(r.x + r.w - 1, y, 1, 0); }
+    // Mostly paper around (a patch at the page edge may touch the table on one side).
     if (!seen || ring.length / seen < 0.6) { dbg.ring++; continue; }
     const white = [0, 1, 2].map((c) => median(ring.map((i) => data[i + c])));
     // A paper island (inside a letter, between drawing lines) is not a swatch.
@@ -190,7 +367,7 @@ export function detectSwatches(data, width, height, opts = {}) {
     if (Math.max(...pr) - Math.min(...pr) < 0.05 && lumOf(...r.mean) > lumOf(...white) - 8) { dbg.island++; continue; }
     // For the colour itself, the paper past the blurred rim of the patch: the
     // first light pixel may still be the rim and would wash a dark colour out.
-    cands.push({ ...r, fill, white: [0, 1, 2].map((c) => median(bright.map((i) => data[i + c]))) });
+    cands.push({ ...r, fill, cx: ax, cy: ay, white: [0, 1, 2].map((c) => median(bright.map((i) => data[i + c]))) });
   }
 
   // Typical swatch size on this photo: the size class holding the most area.
@@ -221,20 +398,29 @@ export function detectSwatches(data, width, height, opts = {}) {
     for (let y = r.y + iy; y < r.y + r.h - iy; y += step) {
       for (let x = r.x + ix; x < r.x + r.w - ix; x += step) {
         const k = y * width + x;
-        if (label[k] !== r.id) continue;
+        if (!r.ids.includes(label[k])) continue;
         ch[0].push(data[k * 4]); ch[1].push(data[k * 4 + 1]); ch[2].push(data[k * 4 + 2]);
       }
     }
     const raw = ch[0].length >= 4 ? ch.map(median) : r.mean.map((v) => Math.round(v));
     const rgb = raw.map((v, c) => Math.round(Math.min(255, (v / Math.max(r.white[c], 1)) * 255)));
-    return { x: r.x, y: r.y, w: r.w, h: r.h, cx: r.x + r.w / 2, cy: r.y + r.h / 2, area: r.area, raw, rgb, white: r.white };
+    return { x: r.x, y: r.y, w: r.w, h: r.h, cx: r.cx, cy: r.cy, area: r.area, raw, rgb, white: r.white };
   });
   // Swatch cards are grids: fit the grid and read the cells that were missed
   // (pale colours close to the paper, vivid ones broken by glare).
-  const grid = opts.grid === false ? null : completeGrid(swatches, data, width, { x0, y0, x1, y1 }, opts.order || 'rows');
-  const result = grid ? grid.swatches : orderSwatches(swatches, opts.order || 'rows');
+  const box = { x0, y0, x1, y1 };
+  const grid = opts.grid === false ? null : completeGrid(swatches, data, width, box, opts.order || 'rows');
+  // Not a card grid: look for rows of equal patches at an even step, at any
+  // angle (a legend under the picture, a strip, a photo taken at a slant).
+  const lines = grid || opts.grid === false ? null : fitLines(swatches, data, width, box, opts.order || 'rows');
+  // A piece inside a patch that was already found is part of it, not a colour of its own.
+  const whole = (arr) => arr.filter((s) => !arr.some((t) => t !== s && t.area > s.area * 1.5 &&
+    s.cx > t.x && s.cx < t.x + t.w && s.cy > t.y && s.cy < t.y + t.h));
+  const result = grid ? grid.swatches : lines ? whole(lines.swatches) : whole(orderSwatches(swatches, opts.order || 'rows'));
   if (grid) dbg.grid = { rows: grid.rows, cols: grid.cols, filled: grid.filled, dropped: grid.dropped };
-  return { paper, swatches: result, picture: looksLikePicture(data, width, { x0, y0, x1, y1 }, result), dbg };
+  if (lines) dbg.lines = { n: lines.count, filled: lines.filled, dropped: lines.dropped };
+  const layout = grid ? 'grid' : lines ? 'lines' : 'free';
+  return { paper, swatches: result, layout, lines: lines ? lines.count : 0, picture: looksLikePicture(data, width, box, result), dbg };
 }
 
 // A coloured picture rather than a card or a legend: much of the photo is in
@@ -328,6 +514,22 @@ function completeGrid(list, data, width, b, order) {
   // Second pass: re-assign with the fitted surface, drop what does not sit on it.
   inl = inl.filter((pt) => Math.hypot(fx(pt.i, pt.j) - pt.s.cx, fy(pt.i, pt.j) - pt.s.cy) < Math.min(mw, mh) * 0.35);
   if (inl.length < 8) return null;
+  // One solid block of rows and columns: cells far off it (a thumbnail of
+  // the same card elsewhere on the screen, a stray blob) do not belong.
+  const block = (vals) => {
+    const u = [...new Set(vals)].sort((p, q) => p - q);
+    let lo = u[0], bestLo = u[0], bestHi = u[0], cnt = 0, bestCnt = 0, prev = u[0];
+    for (const v of u) {
+      if (v - prev > 2) { lo = v; cnt = 0; }
+      cnt += vals.filter((x) => x === v).length;
+      if (cnt > bestCnt) { bestCnt = cnt; bestLo = lo; bestHi = v; }
+      prev = v;
+    }
+    return [bestLo, bestHi];
+  };
+  const [bi0, bi1] = block(inl.map((pt) => pt.i)), [bj0, bj1] = block(inl.map((pt) => pt.j));
+  inl = inl.filter((pt) => pt.i >= bi0 && pt.i <= bi1 && pt.j >= bj0 && pt.j <= bj1);
+  if (inl.length < 8) return null;
   fx = fitSurface(inl, (pt) => pt.s.cx);
   fy = fitSurface(inl, (pt) => pt.s.cy);
   const key = (i, j) => `${i},${j}`;
@@ -411,6 +613,143 @@ function completeGrid(list, data, width, b, order) {
   }
   out.sort((a, c) => (order === 'columns' ? a.j - c.j || a.i - c.i : a.i - c.i || a.j - c.j));
   return { swatches: out, rows, cols, filled, dropped: list.length - inl.length };
+}
+
+// Rows of patches at any angle, also bent by perspective or a curved page.
+// From each pair of close similar patches the row is traced patch by patch:
+// the next one is expected one local step further (two or three steps when
+// some are missing). The longest chain wins, then the next among the rest (a
+// legend in two rows). Patches on no chain are noise (paper between drawing
+// lines, shadows) and drop out; gaps inside a chain are read where predicted.
+function fitLines(list, data, width, b, order) {
+  const n = list.length;
+  if (n < 4) return null;
+  const size = list.map((s) => Math.sqrt(s.area));
+  const contrast = (s) => Math.abs(255 - s.rgb[0]) + Math.abs(255 - s.rgb[1]) + Math.abs(255 - s.rgb[2]);
+  const dist = (i, k) => Math.hypot(list[i].cx - list[k].cx, list[i].cy - list[k].cy);
+  const similar = (i, k) => Math.max(size[i], size[k]) / Math.min(size[i], size[k]) < 1.5;
+  // Seeds: each patch with its three nearest similar neighbours.
+  const seeds = [];
+  for (let a = 0; a < n; a++) {
+    const near = [];
+    for (let c = 0; c < n; c++) {
+      if (c === a || !similar(a, c)) continue;
+      const d = dist(a, c), sz = (size[a] + size[c]) / 2;
+      if (d >= sz * 1.05 && d <= sz * 3) near.push([d, c]);
+    }
+    near.sort((p, q) => p[0] - q[0]);
+    for (const [, c] of near.slice(0, 3)) if (a < c) seeds.push([a, c]);
+  }
+  const used = new Uint8Array(n);
+  // Extend a chain at its end; gaps[k] = patches missing before chain[k].
+  const grow = (chain, gaps, inChain) => {
+    for (;;) {
+      const P = list[chain[chain.length - 1]], Q = list[chain[chain.length - 2]];
+      const step = gaps[gaps.length - 1] + 1;
+      const vx = (P.cx - Q.cx) / step, vy = (P.cy - Q.cy) / step, len = Math.hypot(vx, vy);
+      let hit = -1, miss = 0;
+      for (let m = 1; m <= 3 && hit < 0; m++) {
+        const px = P.cx + vx * m, py = P.cy + vy * m;
+        let bd = len * 0.38;
+        for (let k = 0; k < n; k++) {
+          if (used[k] || inChain.has(k) || !similar(chain[chain.length - 1], k)) continue;
+          const d = Math.hypot(list[k].cx - px, list[k].cy - py);
+          if (d < bd) { bd = d; hit = k; miss = m - 1; }
+        }
+      }
+      if (hit < 0) return;
+      chain.push(hit); gaps.push(miss); inChain.add(hit);
+    }
+  };
+  const lines = [];
+  for (let round = 0; round < 8; round++) {
+    let best = null;
+    for (const [a, c] of seeds) {
+      if (used[a] || used[c]) continue;
+      const inChain = new Set([a, c]);
+      const fwd = [a, c], fg = [0, 0];
+      grow(fwd, fg, inChain);
+      const back = [c, a], bg = [0, 0];
+      grow(back, bg, inChain);
+      // back = [c, a, x1, x2…] → whole chain x2, x1, a, c, …fwd
+      const chain = back.slice(2).reverse().concat(fwd);
+      // Missing patches before each one of the chain (the reversed part shifts by one).
+      const g2 = new Array(chain.length).fill(0);
+      const tail = bg.slice(2); // gaps before back[2..] in back order
+      for (let k = 0; k < tail.length; k++) g2[tail.length - 1 - k + 1] = tail[k];
+      for (let k = 1; k < fg.length; k++) g2[tail.length + k] = fg[k];
+      if (chain.length < 4) continue;
+      if (!best || chain.length > best.chain.length) best = { chain, gaps: g2 };
+    }
+    if (!best) break;
+    best.chain.forEach((k) => { used[k] = 1; });
+    // A row of real colours stands out from the paper; a row of shadows does not.
+    if (median(best.chain.map((k) => contrast(list[k]))) < 60) continue;
+    lines.push(best);
+  }
+  if (!lines.length) return null;
+
+  let filled = 0;
+  const out = [];
+  for (const L of lines) {
+    let chain = L.chain, gaps = L.gaps;
+    // Reading direction: left to right, or top to bottom for an upright column.
+    const F = list[chain[0]], E = list[chain[chain.length - 1]];
+    const ux = E.cx - F.cx, uy = E.cy - F.cy, ul = Math.hypot(ux, uy) || 1;
+    if (Math.abs(ux / ul) >= 0.35 ? ux < 0 : uy < 0) {
+      chain = [...chain].reverse();
+      gaps = [0, ...[...gaps].slice(1).reverse()];
+    }
+    const mw = med(chain.map((k) => list[k].w)), mh = med(chain.map((k) => list[k].h));
+    const row = [];
+    for (let k = 0; k < chain.length; k++) {
+      const B = list[chain[k]], miss = gaps[k];
+      if (k > 0 && miss > 0) {
+        const A = list[chain[k - 1]];
+        const sz = (Math.sqrt(A.area) + Math.sqrt(B.area)) / 2;
+        for (let q = 1; q <= miss; q++) {
+          const f = q / (miss + 1);
+          const cx = A.cx + (B.cx - A.cx) * f, cy = A.cy + (B.cy - A.cy) * f;
+          const half = Math.max(2, Math.round(sz * 0.28));
+          const ch = [[], [], []];
+          for (let y = Math.round(cy - half); y <= Math.round(cy + half); y++) {
+            for (let x = Math.round(cx - half); x <= Math.round(cx + half); x++) {
+              if (x < b.x0 || y < b.y0 || x >= b.x1 || y >= b.y1) continue;
+              const i = (y * width + x) * 4;
+              ch[0].push(data[i]); ch[1].push(data[i + 1]); ch[2].push(data[i + 2]);
+            }
+          }
+          if (ch[0].length < 9) continue;
+          // The big light letter printed in the middle is left out (pixels
+          // close to the paper); what remains must be most of the box and
+          // mostly one colour: a piece of drawing (paper and lines) is not.
+          const white = [0, 1, 2].map((c) => (A.white[c] + B.white[c]) / 2);
+          const keep = [];
+          for (let i = 0; i < ch[0].length; i++) {
+            if (Math.abs(ch[0][i] - white[0]) + Math.abs(ch[1][i] - white[1]) + Math.abs(ch[2][i] - white[2]) > 45) keep.push(i);
+          }
+          if (keep.length < ch[0].length * 0.4) continue;
+          const raw = ch.map((v) => med(keep.map((i) => v[i])));
+          let close = 0;
+          for (const i of keep) {
+            if (Math.abs(ch[0][i] - raw[0]) + Math.abs(ch[1][i] - raw[1]) + Math.abs(ch[2][i] - raw[2]) < 40) close++;
+          }
+          if (close < keep.length * 0.6) continue;
+          const ratio = raw.map((v, c) => v / Math.max(white[c], 1));
+          const tint = Math.max(...ratio) - Math.min(...ratio), dark = 1 - (ratio[0] + ratio[1] + ratio[2]) / 3;
+          if (tint < 0.06 && dark < 0.12) continue; // only paper there
+          const rgb = ratio.map((v) => Math.round(Math.min(255, v * 255)));
+          const bw = Math.round(sz * (mw / Math.max(1, Math.sqrt(mw * mh)))), bh = Math.round(sz * (mh / Math.max(1, Math.sqrt(mw * mh))));
+          row.push({ x: Math.round(cx - bw / 2), y: Math.round(cy - bh / 2), w: bw, h: bh, cx, cy, area: sz * sz, raw, rgb, white, filled: true });
+          filled++;
+        }
+      }
+      row.push(B);
+    }
+    out.push({ row, key: order === 'columns' ? med(row.map((s) => s.cx)) : med(row.map((s) => s.cy)) });
+  }
+  out.sort((p, q) => p.key - q.key);
+  return { swatches: out.flatMap((r) => r.row), count: lines.length, filled, dropped: n - lines.reduce((sum, L) => sum + L.chain.length, 0) };
 }
 
 function median(arr) {
