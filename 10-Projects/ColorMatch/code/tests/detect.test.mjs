@@ -102,3 +102,43 @@ test('detectSwatches completes a dense grid with pale and white cells', async ()
   assert.equal(swatches.length, cells.length);
   swatches.forEach((s, n) => s.raw.forEach((v, i) => assert.ok(Math.abs(v - cells[n][i]) < 3, `cell ${n}: ${s.raw} vs ${cells[n]}`)));
 });
+
+// Hachette-style page: grey drawing lines enclose paper areas of every size;
+// the legend below is a row of coloured squares with a digit inside.
+test('detectSwatches ignores paper areas enclosed by drawing lines', () => {
+  const w = 600, h = 300;
+  const data = new Uint8ClampedArray(w * h * 4);
+  const put = (x, y, c) => {
+    const i = (y * w + x) * 4;
+    data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(x, y, [230 - x / 30, 226 - x / 30, 228 - x / 30]);
+  const line = [150, 148, 150];
+  const box = (x0, y0, bw, bh) => {
+    for (let t = 0; t < 3; t++) {
+      for (let x = x0; x < x0 + bw; x++) { put(x, y0 + t, line); put(x, y0 + bh - 1 - t, line); }
+      for (let y = y0; y < y0 + bh; y++) { put(x0 + t, y, line); put(x0 + bw - 1 - t, y, line); }
+    }
+  };
+  // the drawing: closed outlines, some the size of a legend square
+  [[20, 20, 30, 30], [70, 15, 26, 40], [120, 30, 60, 50], [200, 20, 28, 28], [260, 40, 40, 30],
+    [330, 15, 24, 34], [380, 30, 90, 70], [500, 20, 32, 32], [40, 90, 50, 60], [150, 110, 30, 30]].forEach(([x, y, bw, bh]) => box(x, y, bw, bh));
+  const colours = [[40, 40, 40], [120, 110, 115], [190, 110, 150], [130, 75, 55], [240, 200, 60], [120, 160, 215], [90, 150, 80]];
+  colours.forEach((c, k) => {
+    const x0 = 30 + k * 70, y0 = 220;
+    for (let y = y0; y < y0 + 30; y++) for (let x = x0; x < x0 + 30; x++) put(x, y, c);
+    for (let y = y0 + 8; y < y0 + 22; y++) put(x0 + 15, y, [255, 255, 255]); // the digit
+  });
+  // Camera blur: a photographed line is soft, lighter grey at its sides.
+  for (let pass = 0; pass < 2; pass++) {
+    const src = data.slice();
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) for (let c = 0; c < 3; c++) {
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) sum += src[((y + dy) * w + x + dx) * 4 + c];
+      data[(y * w + x) * 4 + c] = sum / 9;
+    }
+  }
+  const { swatches } = detectSwatches(data, w, h, { mode: 'swatches' });
+  assert.equal(swatches.length, colours.length, JSON.stringify(swatches.map((s) => [s.x, s.y, s.w, s.h])));
+  swatches.forEach((s) => assert.ok(s.y >= 215));
+});

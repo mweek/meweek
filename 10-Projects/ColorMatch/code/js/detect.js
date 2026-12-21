@@ -180,6 +180,10 @@ export function detectSwatches(data, width, height, opts = {}) {
     // A paper island (inside a letter, between drawing lines) is not a swatch.
     const dw = Math.abs(r.mean[0] - white[0]) + Math.abs(r.mean[1] - white[1]) + Math.abs(r.mean[2] - white[2]);
     if (dw < 16) { dbg.island++; continue; }
+    // Paper between the grey lines of a drawing: neutral like the paper and
+    // lighter than its outline (a swatch is never lighter than the paper round it).
+    const pr = r.mean.map((v, c) => v / Math.max(paper[c], 1));
+    if (Math.max(...pr) - Math.min(...pr) < 0.05 && lumOf(...r.mean) > lumOf(...white) - 8) { dbg.island++; continue; }
     cands.push({ ...r, fill, white });
   }
 
