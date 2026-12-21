@@ -226,11 +226,26 @@ export function detectSwatches(data, width, height, opts = {}) {
   // Swatch cards are grids: fit the grid and read the cells that were missed
   // (pale colours close to the paper, vivid ones broken by glare).
   const grid = opts.grid === false ? null : completeGrid(swatches, data, width, { x0, y0, x1, y1 }, opts.order || 'rows');
-  if (grid) {
-    dbg.grid = { rows: grid.rows, cols: grid.cols, filled: grid.filled, dropped: grid.dropped };
-    return { paper, swatches: grid.swatches, dbg };
+  const result = grid ? grid.swatches : orderSwatches(swatches, opts.order || 'rows');
+  if (grid) dbg.grid = { rows: grid.rows, cols: grid.cols, filled: grid.filled, dropped: grid.dropped };
+  return { paper, swatches: result, picture: looksLikePicture(data, width, { x0, y0, x1, y1 }, result), dbg };
+}
+
+// A coloured picture rather than a card or a legend: much of the photo is in
+// colour, and little of that colour lies in the patches that were found.
+function looksLikePicture(data, width, b, swatches) {
+  const step = Math.max(1, Math.floor(Math.sqrt(((b.x1 - b.x0) * (b.y1 - b.y0)) / 40000)));
+  let all = 0, colour = 0, inside = 0;
+  for (let y = b.y0; y < b.y1; y += step) {
+    for (let x = b.x0; x < b.x1; x += step) {
+      all++;
+      const i = (y * width + x) * 4;
+      if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) < 40) continue;
+      colour++;
+      if (swatches.some((s) => x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h)) inside++;
+    }
   }
-  return { paper, swatches: orderSwatches(swatches, opts.order || 'rows'), dbg };
+  return colour > all * 0.08 && inside < colour * 0.45;
 }
 
 const med = (arr) => {
@@ -476,7 +491,10 @@ export function extractPalette(data, width, height, opts = {}) {
       }
       if (!flat) continue;
       const chroma = Math.max(r, g, b) - Math.min(r, g, b);
-      if (chroma < 30 && lumOf(r, g, b) > paperLum * 0.86) continue; // paper
+      const lum = lumOf(r, g, b);
+      if (chroma < 30 && lum > paperLum * 0.86) continue; // paper
+      if (chroma < 16 && lum > paperLum * 0.66) continue; // paper in shade
+      if (chroma < 12 && lum < paperLum * 0.3) continue; // black outlines of the drawing
       const wb = [r, g, b].map((v, c) => Math.min(255, (v / Math.max(paper[c], 1)) * 255));
       pts.push({ x, y, raw: [r, g, b], wb, lab: toLab(wb) });
     }
@@ -539,7 +557,7 @@ export function extractPalette(data, width, height, opts = {}) {
     })
     .filter((c) => c.share >= minShare)
     // Dark neutral with a small share = the drawing's outlines, not a fill.
-    .filter((c) => !(lumOf(...c.rgb) < 70 && Math.max(...c.rgb) - Math.min(...c.rgb) < 30 && c.share < 0.08))
+    .filter((c) => !(lumOf(...c.rgb) < 70 && Math.max(...c.rgb) - Math.min(...c.rgb) < 14 && c.share < 0.08))
     .sort((a, b) => b.share - a.share);
   return { paper, colors };
 }

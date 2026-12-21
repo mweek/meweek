@@ -43,6 +43,9 @@ export function openScan(opts) {
     let base = null;
     let anim = 0;
     let view = null; // the part of the photo on screen: zoomed to what was found
+    let lastBlob = null; // the photo on screen, to hand over as a picture
+    let userKind = false; // the person picked the kind for this photo themselves
+    let pictureHint = false; // a coloured picture was opened in the swatch scan
     const finish = (v) => {
       if (settled) return;
       settled = true;
@@ -78,6 +81,8 @@ export function openScan(opts) {
             <div class="scan-tools" id="s-tools"></div>
             <div class="scan-canvas"><canvas id="s-canvas"></canvas><div class="scan-busy" hidden><span class="spinner"></span>Шукаю кольори…</div></div>
             <p class="small muted" id="s-status" aria-live="polite"></p>
+            <div class="scan-note" id="s-note" hidden><p>Схоже, це кольорова картинка, а не картка викрасок.</p>
+              <button class="btn block" data-s="as-picture">🖼 Взяти всі її кольори для розмальовки</button></div>
             <ul class="scan-grid" id="s-list"></ul>
           </div>
         </div>
@@ -123,6 +128,16 @@ export function openScan(opts) {
         } else {
           detection = detectSwatches(img.data, img.w, img.h, { mode: legend ? 'legend' : 'swatches', rect, order });
           found = detection.swatches;
+          // The app tells by itself that the photo is a coloured picture.
+          const picture = detection.picture && found.length < 4 && !rect;
+          pictureHint = picture && !legend;
+          if (picture && legend && !userKind) {
+            kind = 'picture';
+            const pal = extractPalette(img.data, img.w, img.h, { rect, count });
+            detection = { paper: pal.paper };
+            found = pal.colors.map((c) => ({ ...c, cx: c.x, cy: c.y, point: true, white: pal.paper }));
+            toast('Це кольорова картинка — беру всі її кольори');
+          }
         }
         excluded = new Set();
         labels = found.map((_, i) => (numbered() ? String(start + i) : ''));
@@ -137,7 +152,7 @@ export function openScan(opts) {
     // Zoom to the found colours (with a margin), so small swatches are visible.
     function fitView() {
       view = null;
-      if (found.length && !rect && !found.some((s) => s.point)) {
+      if (found.length >= 4 && !rect && !found.some((s) => s.point)) {
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const s of found) {
           const w = s.point ? 0 : s.w, h = s.point ? 0 : s.h;
@@ -255,6 +270,7 @@ export function openScan(opts) {
         ? 'Торкнись кружечка, щоб прибрати колір, або будь-якого місця картинки, щоб додати його колір.'
         : `Торкнись зайвого, щоб прибрати.${legend ? '' : readLabels ? ' Коди — «✨ Прочитати коди» або вручну.' : ' Впиши коди маркерів.'}`;
       $('#s-status', dialog).textContent = found.length ? `Знайдено: ${found.length}. ${tip}` : nothing;
+      $('#s-note', dialog).hidden = !pictureHint;
       $('#s-list', dialog).innerHTML = found
         .map((s, i) => {
           const hex = hexOf(s);
@@ -290,6 +306,8 @@ export function openScan(opts) {
         ctx.drawImage(im, 0, 0, canvas.width, canvas.height);
         const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
         base = im;
+        lastBlob = blob;
+        userKind = false;
         img = { data, w: canvas.width, h: canvas.height, scale };
         view = null;
         rect = null;
@@ -416,6 +434,7 @@ export function openScan(opts) {
       if (a === 'photo') fileInput.click();
       if (a === 'kind') {
         kind = b.dataset.k;
+        userKind = true;
         dialog.querySelectorAll('.kinds .kind').forEach((x) => {
           x.classList.toggle('on', x.dataset.k === kind);
           x.setAttribute('aria-pressed', x.dataset.k === kind);
@@ -444,6 +463,7 @@ export function openScan(opts) {
       if (a === 'rows' || a === 'columns') { order = a; run(); }
       if (a === 'fewer' || a === 'more') { count = Math.max(3, Math.min(30, count + (a === 'more' ? 3 : -3))); run(); }
       if (a === 'toggle') toggle(+b.dataset.i);
+      if (a === 'as-picture') finish({ redirect: 'picture', blob: lastBlob });
       if (a === 'ai') ai(b);
       if (a === 'done') {
         const out = kept().map(({ s, i }) => ({ label: labels[i], hex: hexOf(s) }));
@@ -459,6 +479,7 @@ export function openScan(opts) {
     };
     dialog.onclose = () => finish(null);
     dialog.showModal();
-    if (initialImageId) getImage(initialImageId).then((b) => b && load(b));
+    if (opts.initialBlob) { photo = opts.initialBlob; load(opts.initialBlob); }
+    else if (initialImageId) getImage(initialImageId).then((b) => b && load(b));
   });
 }

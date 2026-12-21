@@ -795,12 +795,12 @@ async function addPhotoToBook(book, blob) {
   } catch { /* keep going without the photo */ }
 }
 
-async function scanLegend(imageId) {
+async function scanLegend(imageId, extra = {}) {
   const book = activeBook();
   if (!book) return newBook();
   const res = await openScan({
     dialog: scanDlg, fileInput: photoInput, mode: 'legend', pages: book.pages,
-    kind: book.kind === 'palette' ? 'strip' : 'numbers',
+    kind: extra.kind || (book.kind === 'palette' ? 'strip' : 'numbers'), initialBlob: extra.blob,
     startNumber: parseInt(nextNumber(book.items), 10), paperHex: state.settings.paper,
     getImage, toast, initialImageId: imageId, readLabels: aiReady ? readLabels : null,
   });
@@ -837,6 +837,20 @@ async function scanMarkers() {
     paperHex: state.settings.paper, getImage, toast, readLabels: aiReady ? readLabels : null,
   });
   if (!res) return;
+  if (res.redirect === 'picture') {
+    // A coloured picture came into the swatch scan: its colours go to a colouring
+    // page (the open one if it is still empty, otherwise a new one).
+    let book = activeBook();
+    if (!book || book.items.length) {
+      const title = await askText('Нова розмальовка', `Розмальовка ${state.books.length + 1}`, 'Назва картинки, напр. «Лотсо, стор. 43»');
+      if (!title) return;
+      book = { id: uid(), title, kind: 'palette', pages: [], items: [] };
+      state.books.push(book);
+      state.activeBookId = book.id;
+      commit();
+    }
+    return scanLegend(null, { blob: res.blob, kind: 'picture' });
+  }
   const start = state.markers.length;
   res.items.forEach(({ label, hex }, i) =>
     state.markers.push({ id: uid(), code: label, name: label ? '' : `Викраска ${start + i + 1}`, hex, source: 'swatch' })

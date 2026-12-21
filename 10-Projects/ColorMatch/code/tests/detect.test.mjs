@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectSwatches, estimatePaper, orderSwatches } from '../js/detect.js';
+import { detectSwatches, estimatePaper, orderSwatches, extractPalette } from '../js/detect.js';
 
 // Synthetic "photo": warm-tinted paper, a black drawing line, and a legend of
 // coloured circles with dark digits inside, in two rows.
@@ -141,4 +141,34 @@ test('detectSwatches ignores paper areas enclosed by drawing lines', () => {
   const { swatches } = detectSwatches(data, w, h, { mode: 'swatches' });
   assert.equal(swatches.length, colours.length, JSON.stringify(swatches.map((s) => [s.x, s.y, s.w, s.h])));
   swatches.forEach((s) => assert.ok(s.y >= 215));
+});
+
+// A coloured picture: big fills, black outlines, a very dark coloured nose.
+function makePicture() {
+  const w = 300, h = 300;
+  const data = new Uint8ClampedArray(w * h * 4);
+  const put = (x, y, c) => {
+    const i = (y * w + x) * 4;
+    data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255;
+  };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(x, y, [235, 235, 238]);
+  for (let y = 20; y < 280; y++) for (let x = 20; x < 280; x++) put(x, y, x < 150 ? [210, 110, 155] : [237, 197, 155]);
+  for (let y = 120; y < 170; y++) for (let x = 120; x < 180; x++) put(x, y, [58, 36, 48]); // the nose
+  for (let t = 0; t < 3; t++) for (let k = 20; k < 280; k++) { put(150 + t, k, [12, 10, 10]); put(k, 200 + t, [12, 10, 10]); }
+  return { data, w, h };
+}
+
+test('a coloured picture is recognised as a picture, not a card', () => {
+  const { data, w, h } = makePicture();
+  assert.equal(detectSwatches(data, w, h, { mode: 'swatches' }).picture, true);
+  const card = makePage();
+  assert.equal(detectSwatches(card.data, card.w, card.h).picture, false);
+});
+
+test('extractPalette keeps a dark coloured fill but drops black outlines', () => {
+  const { data, w, h } = makePicture();
+  const { colors } = extractPalette(data, w, h, { count: 8 });
+  const dark = colors.filter((c) => Math.max(...c.raw) < 80);
+  assert.equal(dark.length, 1, JSON.stringify(colors.map((c) => c.raw)));
+  assert.ok(dark[0].raw[0] - dark[0].raw[1] > 12, 'the nose keeps its purple tint');
 });
