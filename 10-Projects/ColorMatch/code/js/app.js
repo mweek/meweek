@@ -3,7 +3,7 @@ import { estimatePaper } from './detect.js';
 import { openScan } from './scan.js';
 import { createMatcher, averageColor } from './matcher.js';
 import { MEDIA, PAPERS, onPaper, whiteBalance } from './paper.js';
-import { loadState, saveState, sanitizeState, uid, compareNumbers, nextNumber } from './store.js';
+import { loadState, saveState, sanitizeState, emptyState, uid, compareNumbers, nextNumber } from './store.js';
 import { initImages, putImage, getImage, deleteImage, shrinkPhoto } from './images.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -959,9 +959,21 @@ function backupSheet() {
      </div>
      <div class="field"><label for="b-text">Або встав текст копії сюди</label>
        <textarea id="b-text" rows="3" placeholder='{"version":2,…}'></textarea></div>
-     <button class="btn secondary" data-action="import-text">Відновити з тексту</button>`,
+     <button class="btn secondary" data-action="import-text">Відновити з тексту</button>
+     <button class="btn danger wipe" data-action="wipe">🗑 Почати з нуля — видалити всі дані</button>`,
     async (action) => {
       if (action === 'close') return closeSheet();
+      if (action === 'wipe') {
+        closeSheet();
+        const n = `маркерів: ${state.markers.length}, розмальовок: ${state.books.length}`;
+        if (!(await askConfirm(`Видалити все (${n}) разом із фото сторінок? Повернути можна лише з резервної копії.`, 'Видалити все'))) return;
+        state.books.forEach((b) => b.pages.forEach((p) => deleteImage(p.imageId)));
+        state = emptyState();
+        ui.tab = 'book';
+        commit();
+        toast('Усі дані видалено — можна починати знову');
+        return;
+      }
       if (action === 'download') {
         const name = `colormatch-${new Date().toLocaleDateString('sv')}.json`;
         try {
