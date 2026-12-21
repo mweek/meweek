@@ -11,10 +11,11 @@
 import { hexToRgb, rgbToHex } from './color.js';
 
 export const MEDIA = {
-  alcohol: { label: 'Спиртові маркери', density: 0.82, transparent: true },
-  water: { label: 'Акварельні маркери / фломастери', density: 0.72, transparent: true },
-  pencil: { label: 'Кольорові олівці', density: 0.75, transparent: true, coverage: 0.82 },
-  gel: { label: 'Гелеві / акрилові (непрозорі)', cover: 0.9, transparent: false },
+  acrylic: { label: 'Акрилові фломастери (GuangNa тощо)', short: 'Акрилові', cover: 0.92, transparent: false },
+  alcohol: { label: 'Спиртові маркери', short: 'Спиртові', density: 0.82, transparent: true },
+  water: { label: 'Акварельні маркери', short: 'Акварельні', density: 0.72, transparent: true },
+  pencil: { label: 'Кольорові олівці', short: 'Олівці', density: 0.75, transparent: true, coverage: 0.82 },
+  gel: { label: 'Гелеві ручки (непрозорі)', short: 'Гелеві', cover: 0.9, transparent: false },
 };
 
 export const PAPERS = {
@@ -24,7 +25,7 @@ export const PAPERS = {
 };
 
 export function defaultSettings() {
-  return { paper: PAPERS.white.hex, medium: 'alcohol', combos: true };
+  return { paper: PAPERS.white.hex, medium: 'acrylic', combos: true };
 }
 
 const toLin = (v) => {

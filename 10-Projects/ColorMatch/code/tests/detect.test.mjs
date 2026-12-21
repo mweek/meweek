@@ -57,3 +57,48 @@ test('orderSwatches supports columns', () => {
   assert.deepEqual(orderSwatches(pts, 'columns').map((p) => [p.cx, p.cy]), [[10, 10], [10, 40], [50, 10]]);
   assert.deepEqual(orderSwatches(pts, 'rows').map((p) => [p.cx, p.cy]), [[10, 10], [50, 10], [10, 40]]);
 });
+
+test('extractPalette finds the fill colours of a coloured picture, not lines or paper', async () => {
+  const { extractPalette } = await import('../js/detect.js');
+  const w = 300, h = 200;
+  const data = new Uint8ClampedArray(w * h * 4);
+  const paper = [240, 236, 228];
+  const fills = [[220, 60, 70], [60, 140, 210], [250, 210, 60]];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      let c = paper;
+      if (y > 20 && y < 180) c = x < 100 ? fills[0] : x < 200 ? fills[1] : fills[2];
+      if (x % 100 < 2 || y === 20 || y === 21 || y === 180) c = [25, 25, 25]; // outlines
+      data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255;
+    }
+  }
+  const { colors } = extractPalette(data, w, h, { count: 6 });
+  assert.equal(colors.length, 3, JSON.stringify(colors.map((c) => c.raw)));
+  for (const f of fills) {
+    assert.ok(colors.some((c) => c.raw.every((v, i) => Math.abs(v - f[i]) < 4)), `missing ${f}`);
+  }
+});
+
+test('detectSwatches completes a dense grid with pale and white cells', async () => {
+  const w = 520, h = 300;
+  const data = new Uint8ClampedArray(w * h * 4);
+  const paper = [225, 220, 214];
+  const put = (x, y, c) => { const i = (y * w + x) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(x, y, paper);
+  const cells = [];
+  for (let r = 0; r < 5; r++) {
+    for (let c = 0; c < 8; c++) {
+      if (r === 4 && c > 2) continue; // partial last row
+      const pale = (r * 8 + c) % 7 === 3;
+      const col = pale ? [222, 214, 200] : [(c * 31 + 40) % 220, (r * 53 + 70) % 220, ((r + c) * 37 + 30) % 220];
+      cells.push(col);
+      const x0 = 20 + c * 60, y0 = 20 + r * 55;
+      for (let y = y0; y < y0 + 30; y++) for (let x = x0; x < x0 + 48; x++) put(x, y, col);
+      for (let x = x0 + 4; x < x0 + 30; x += 3) put(x, y0 + 40, [70, 70, 70]); // caption
+    }
+  }
+  const { swatches } = detectSwatches(data, w, h, { mode: 'swatches' });
+  assert.equal(swatches.length, cells.length);
+  swatches.forEach((s, n) => s.raw.forEach((v, i) => assert.ok(Math.abs(v - cells[n][i]) < 3, `cell ${n}: ${s.raw} vs ${cells[n]}`)));
+});

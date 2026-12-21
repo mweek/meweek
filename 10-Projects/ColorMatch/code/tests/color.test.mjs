@@ -53,7 +53,7 @@ const markers = [
   { id: 'y', code: 'Y1', hex: '#f5d90a', source: 'nominal' },
   { id: 'c', code: 'B5', hex: '#1c7ed6', source: 'nominal' },
 ];
-const settings = defaultSettings();
+const settings = { ...defaultSettings(), medium: 'alcohol' }; // layering and mixing need transparent ink
 
 test('paper model: ink on paper is lighter than nominal, more layers are darker', () => {
   const L = (hex) => hexToLab(hex)[0];
@@ -132,7 +132,7 @@ test('sanitizeState cleans untrusted input and migrates v1', () => {
   assert.equal(s.books[0].items[0].pick, '1:a');
   assert.equal(s.books[0].items[1].pick, null);
   assert.equal(s.books[0].pages.length, 1);
-  assert.equal(s.settings.medium, 'alcohol');
+  assert.equal(s.settings.medium, 'acrylic');
   assert.equal(s.activeBookId, 'k');
   assert.throws(() => sanitizeState(null));
 });

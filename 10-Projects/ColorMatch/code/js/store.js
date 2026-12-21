@@ -27,6 +27,7 @@ export function sanitizeState(raw) {
     paper: normalizeHex(s.paper) || def.paper,
     medium: Object.hasOwn(MEDIA, s.medium) ? s.medium : def.medium,
     combos: s.combos !== false,
+    setup: s.setup === true,
   };
   const markers = (Array.isArray(raw.markers) ? raw.markers : [])
     .map((m) => ({
@@ -45,6 +46,7 @@ export function sanitizeState(raw) {
   const books = (Array.isArray(raw.books) ? raw.books : []).map((b) => ({
     id: id(b?.id),
     title: str(b?.title) || 'Без назви',
+    kind: b?.kind === 'palette' ? 'palette' : 'numbers',
     pages: (Array.isArray(b?.pages) ? b.pages : [])
       .filter((p) => typeof p?.imageId === 'string' && ID_RE.test(p.imageId))
       .map((p) => ({ id: id(p.id), imageId: p.imageId, title: str(p.title, 40) })),
