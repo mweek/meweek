@@ -159,17 +159,21 @@ export function detectSwatches(data, width, height, opts = {}) {
     // Swatches on a card sit close together, so walk outward a few pixels from
     // each point of the outline and take the first paper pixel met.
     const reach = Math.max(4, Math.round(Math.min(r.w, r.h) * 0.35));
-    const ring = [];
+    const ring = [], bright = [];
     let seen = 0;
     const probe = (x, y, dx, dy) => {
-      let inside = false;
+      let inside = false, best = -1, bestL = -1;
       for (let t = 1; t <= reach; t++) {
         const px = x + dx * t, py = y + dy * t;
         if (px < x0 || py < y0 || px >= x1 || py >= y1) break;
         inside = true;
         const i = (py * width + px) * 4;
-        if (isPaper(i)) { ring.push(i); break; }
+        if (!isPaper(i)) { if (best >= 0) break; continue; }
+        if (best < 0) ring.push(i);
+        const l = data[i] + data[i + 1] + data[i + 2];
+        if (l > bestL) { bestL = l; best = i; }
       }
+      if (best >= 0) bright.push(best);
       if (inside) seen++;
     };
     const stepX = Math.max(1, Math.floor(r.w / 24)), stepY = Math.max(1, Math.floor(r.h / 24));
@@ -184,7 +188,9 @@ export function detectSwatches(data, width, height, opts = {}) {
     // lighter than its outline (a swatch is never lighter than the paper round it).
     const pr = r.mean.map((v, c) => v / Math.max(paper[c], 1));
     if (Math.max(...pr) - Math.min(...pr) < 0.05 && lumOf(...r.mean) > lumOf(...white) - 8) { dbg.island++; continue; }
-    cands.push({ ...r, fill, white });
+    // For the colour itself, the paper past the blurred rim of the patch: the
+    // first light pixel may still be the rim and would wash a dark colour out.
+    cands.push({ ...r, fill, white: [0, 1, 2].map((c) => median(bright.map((i) => data[i + c]))) });
   }
 
   // Typical swatch size on this photo: the size class holding the most area.
@@ -534,7 +540,7 @@ export function extractPalette(data, width, height, opts = {}) {
     merged = false;
     outer: for (let a = 0; a < groups.length; a++) {
       for (let b = a + 1; b < groups.length; b++) {
-        if (Math.sqrt(d2(groups[a].lab, groups[b].lab)) < 7) {
+        if (Math.sqrt(d2(groups[a].lab, groups[b].lab)) < (opts.merge ?? 5)) {
           const A = groups[a], B = groups[b], na = A.members.length, nb = B.members.length;
           A.lab = A.lab.map((v, c) => (v * na + B.lab[c] * nb) / (na + nb));
           A.members.push(...B.members);

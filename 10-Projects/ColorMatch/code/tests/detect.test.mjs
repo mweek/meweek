@@ -172,3 +172,26 @@ test('extractPalette keeps a dark coloured fill but drops black outlines', () =>
   assert.equal(dark.length, 1, JSON.stringify(colors.map((c) => c.raw)));
   assert.ok(dark[0].raw[0] - dark[0].raw[1] > 12, 'the nose keeps its purple tint');
 });
+
+// A photographed dark legend square has a soft grey rim; the white balance
+// must use the paper past it, or the dark colour comes out washed out.
+test('a dark patch with a blurred rim keeps its dark colour', () => {
+  const w = 400, h = 160, paper = [220, 219, 224];
+  const data = new Uint8ClampedArray(w * h * 4);
+  const put = (x, y, c) => { const i = (y * w + x) * 4; data[i] = c[0]; data[i + 1] = c[1]; data[i + 2] = c[2]; data[i + 3] = 255; };
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) put(x, y, paper);
+  const cols = [[75, 78, 70], [140, 90, 100], [240, 205, 90], [100, 120, 75], [130, 150, 175]];
+  cols.forEach((c, k) => { for (let y = 60; y < 100; y++) for (let x = 30 + k * 72; x < 70 + k * 72; x++) put(x, y, c); });
+  for (let pass = 0; pass < 3; pass++) {
+    const src = data.slice();
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) for (let c = 0; c < 3; c++) {
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) sum += src[((y + dy) * w + x + dx) * 4 + c];
+      data[(y * w + x) * 4 + c] = sum / 9;
+    }
+  }
+  const { swatches } = detectSwatches(data, w, h);
+  assert.equal(swatches.length, cols.length);
+  const want = cols[0].map((v, c) => (v / paper[c]) * 255);
+  swatches[0].rgb.forEach((v, c) => assert.ok(Math.abs(v - want[c]) < 12, `${swatches[0].rgb} vs ${want.map(Math.round)}`));
+});

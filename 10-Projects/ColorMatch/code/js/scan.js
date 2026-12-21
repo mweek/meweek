@@ -36,7 +36,7 @@ export function openScan(opts) {
     let rect = null;
     let selecting = false;
     let start = startNumber;
-    let count = 14; // colours to look for in a picture
+    let count = 20; // colours to look for in a picture (near shades merge after)
     let settled = false;
     let photo = null; // a new photo (not one of the book's pages) to keep
     let detection = { paper: [255, 255, 255] };
@@ -267,7 +267,7 @@ export function openScan(opts) {
         ? 'Кольорів не знайдено. Спробуй виділити саму картинку.'
         : 'Нічого не знайдено. Виділи область з кольорами або зроби фото рівніше й світліше.';
       const tip = isPicture()
-        ? 'Торкнись кружечка, щоб прибрати колір, або будь-якого місця картинки, щоб додати його колір.'
+        ? 'Торкнись кружечка, щоб прибрати колір, або будь-якого місця картинки, щоб додати його колір. Є легенда з номерами (як у Hachette)? Її фото дасть точні кольори — режим 🔢.'
         : `Торкнись зайвого, щоб прибрати.${legend ? '' : readLabels ? ' Коди — «✨ Прочитати коди» або вручну.' : ' Впиши коди маркерів.'}`;
       $('#s-status', dialog).textContent = found.length ? `Знайдено: ${found.length}. ${tip}` : nothing;
       $('#s-note', dialog).hidden = !pictureHint;
