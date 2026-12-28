@@ -1,0 +1,15 @@
+{
+  "title": "Заметки", "lang": "ru",
+  "chapters": ["Первая заметка"], "step_label": "Шаг {i} из {n}",
+  "kinds": {"app": "#59CF9B"},
+  "cards": {
+    "open": {"lines": ["i.0"], "tail": 0.8, "chapter": "Начало", "big": ["Заметки"]},
+    "end": {"lines": ["e.0"], "tail": 2, "chapter": "Итог", "big": ["Записали.", "Не забыли."], "cues": {"big0": ["e.0", "записали"], "big1": ["e.0", "не"]}}
+  },
+  "voice": {
+    "language": "Russian", "use": "m1",
+    "sample_text": "Здравствуйте! Сейчас я спокойно и по шагам покажу, как всё устроено.",
+    "descriptions": {"m1": "Native Russian male narrator, about 38 years old. Warm baritone, calm and confident, studio voice for a software tutorial. Standard Moscow pronunciation without any accent, natural conversational intonation, moderate pace, close microphone, no background noise."},
+    "say": {}
+  }
+}
