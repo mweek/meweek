@@ -1,0 +1,6 @@
+<!doctype html><meta charset="utf-8"><title>Нотатки</title>
+<style>*{box-sizing:border-box;margin:0}body{font:18px/1.45 system-ui,sans-serif;background:#F5F6F3;color:#1B1E1B;padding:48px 72px}header{display:flex;justify-content:space-between;align-items:center;margin-bottom:32px}h1{font-size:34px}button{font:600 17px system-ui;padding:12px 22px;border:0;border-radius:10px;background:#1F8A5B;color:#fff}form{display:none;gap:12px;margin-bottom:24px}form.on{display:flex}input{flex:1;font:18px system-ui;padding:12px 16px;border:1px solid #C2C6BF;border-radius:10px}li{list-style:none;background:#fff;border:1px solid #E3E6E0;border-radius:12px;padding:20px 24px;margin-bottom:12px}</style>
+<header><h1>Заметки</h1><button id="add">Новая заметка</button></header>
+<form id="f"><input id="t" placeholder="Текст заметки"><button>Сохранить</button></form>
+<ul id="l"><li>Позвонить в сервис</li><li>Оплатить хостинг</li></ul>
+<script>add.onclick=()=>{f.classList.add('on');t.focus()};f.onsubmit=e=>{e.preventDefault();const li=document.createElement('li');li.textContent=t.value;l.prepend(li);t.value='';f.classList.remove('on')}</script>
